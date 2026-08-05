@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStore } from './store/useStore';
 import { MetricCard } from './components/MetricCard';
 import { ChartsSection } from './components/ChartsSection';
@@ -18,7 +18,85 @@ export default function App() {
     getCurrentData,
   } = useStore();
 
+  const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:3001';
   const data = getCurrentData();
+  const [liveMetrics, setLiveMetrics] = useState(null);
+  const [stripeMetrics, setStripeMetrics] = useState(null);
+  const [analyticsStatus, setAnalyticsStatus] = useState('Live sync enabled');
+  const [isLiveLoading, setIsLiveLoading] = useState(false);
+
+  const rangeMap = {
+    '7d': ['7daysAgo', 'today'],
+    '30d': ['30daysAgo', 'today'],
+    '90d': ['90daysAgo', 'today'],
+  };
+  const [startDate, endDate] = rangeMap[dateRange] || rangeMap['7d'];
+
+  useEffect(() => {
+    let active = true;
+    const loadAnalytics = async () => {
+      setIsLiveLoading(true);
+      setAnalyticsStatus('Syncing live metrics from backend...');
+
+      try {
+        const [ga4Res, stripeRes] = await Promise.all([
+          fetch(`${BACKEND_URL}/api/analytics/ga4?startDate=${startDate}&endDate=${endDate}`),
+          fetch(`${BACKEND_URL}/api/analytics/stripe`),
+        ]);
+
+        const ga4Data = await ga4Res.json();
+        const stripeData = await stripeRes.json();
+
+        if (!active) return;
+
+        if (ga4Data.ok) {
+          setLiveMetrics(ga4Data);
+        }
+        if (stripeData.ok) {
+          setStripeMetrics(stripeData);
+        }
+
+        setAnalyticsStatus(
+          `Live data ${ga4Data.ok ? 'connected' : 'unavailable'} · Stripe ${stripeData.ok ? 'connected' : 'demo'}`
+        );
+      } catch (err) {
+        console.warn('[Analytics] live sync failed:', err);
+        if (!active) return;
+        setAnalyticsStatus('Live analytics unavailable — using demo metrics.');
+      } finally {
+        if (active) setIsLiveLoading(false);
+      }
+    };
+
+    loadAnalytics();
+    return () => {
+      active = false;
+    };
+  }, [BACKEND_URL, startDate, endDate]);
+
+  const effectiveData = {
+    ...data,
+    kpis: {
+      revenue: stripeMetrics?.totalRevenue || data.kpis.revenue,
+      revenueChange: data.kpis.revenueChange,
+      revenueUp: true,
+      visitors: liveMetrics?.totals?.sessions
+        ? liveMetrics.totals.sessions.toLocaleString()
+        : data.kpis.visitors,
+      visitorsChange: data.kpis.visitorsChange,
+      visitorsUp: true,
+      leads: liveMetrics?.totals?.conversions
+        ? liveMetrics.totals.conversions
+        : data.kpis.leads,
+      leadsChange: data.kpis.leadsChange,
+      leadsUp: true,
+      conversionRate: data.kpis.conversionRate,
+      conversionChange: data.kpis.conversionChange,
+      conversionUp: true,
+    },
+    transactions: stripeMetrics?.transactions || data.transactions,
+    liveSource: `${liveMetrics?.source || 'demo GA4'} · ${stripeMetrics?.source || 'demo Stripe'}`,
+  };
 
   const handleExportPDF = async () => {
     setIsExporting(true);
@@ -78,6 +156,9 @@ export default function App() {
           </h1>
           <p style={{ color: 'var(--text-2)', fontSize: '0.85rem', marginTop: 2 }}>
             Viewing report as <strong>{userRole.toUpperCase()}</strong> · Data auto-syncs every 5 mins
+          </p>
+          <p style={{ color: 'var(--text-3)', fontSize: '0.82rem', marginTop: 6 }}>
+            {isLiveLoading ? 'Loading live backend analytics…' : analyticsStatus}
           </p>
         </div>
 
